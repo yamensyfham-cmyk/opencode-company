@@ -50,14 +50,20 @@ EOF
 npm install -g opencode-company
 ```
 
-### From source
+### From source (one-command setup)
 
 ```bash
 git clone https://github.com/yamenfhamsy-member/opencode-company.git
 cd opencode-company
-npm install
-npm run build
+./setup.sh
 ```
+
+`setup.sh` (or `npm run setup`) will:
+1. Install plugin dependencies.
+2. Build `dist/`.
+3. Link the plugin into `~/.config/opencode/node_modules/opencode-company`.
+4. Write the global wrapper `~/.config/opencode/plugins/opencode-company.ts`.
+5. Register the plugin in `~/.config/opencode/package.json`.
 
 ## Register the plugin
 

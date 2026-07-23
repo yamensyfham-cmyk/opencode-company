@@ -19,7 +19,7 @@ The user communicates only with the **CEO Agent**. The CEO analyzes each request
 
 ## Installation
 
-Install the plugin globally or locally:
+### From npm
 
 ```bash
 # Global
@@ -29,7 +29,17 @@ npm install -g opencode-company
 npm install -D opencode-company
 ```
 
-Then register it in your OpenCode configuration.
+### From source (one-command setup)
+
+```bash
+git clone https://github.com/yamenfhamsy-member/opencode-company.git
+cd opencode-company
+./setup.sh
+```
+
+`setup.sh` installs dependencies, builds `dist/`, links the plugin into `~/.config/opencode/node_modules/opencode-company`, writes the global wrapper `~/.config/opencode/plugins/opencode-company.ts`, and registers the plugin in `~/.config/opencode/package.json`.
+
+Then configure it in your OpenCode configuration.
 
 ### Global configuration
 

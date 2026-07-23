@@ -53,7 +53,7 @@ npm install -g opencode-company
 ### From source (one-command setup)
 
 ```bash
-git clone https://github.com/yamenfhamsy-member/opencode-company.git
+git clone https://github.com/yamensyfham-cmyk/opencode-company.git
 cd opencode-company
 ./setup.sh
 ```

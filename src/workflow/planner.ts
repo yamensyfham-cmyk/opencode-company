@@ -1,0 +1,159 @@
+import { AGENTS } from "../agents/index.js"
+import type { AgentID, CompanyPluginContext, ExecutionPlan, LanguageCode, WorkflowConfig } from "../types.js"
+import { detectLanguage, extractJsonFromText, trace, traceError, withRetry } from "../utils/index.js"
+import { promptForText } from "../sdk/index.js"
+
+export interface PlannerInput {
+  ctx: CompanyPluginContext
+  request: string
+  config: WorkflowConfig
+  explicitAgents?: AgentID[]
+}
+
+export async function planWorkflow(input: PlannerInput): Promise<ExecutionPlan> {
+  trace("planner:start", { request: input.request.slice(0, 200) })
+
+  const userLanguage = detectLanguage(input.request)
+  const isStatic = isStaticRequest(input.request, input.config.staticTriggers)
+
+  const agentCatalog = Object.values(AGENTS).map((a) => ({
+    id: a.id,
+    role: a.role,
+    department: a.department,
+    responsibilities: a.responsibilities.slice(0, 1),
+  }))
+
+  const system = `You are the Project Planner Agent. Break the request into tasks and choose only the required agents. Keep the plan minimal. Return only a single JSON object.`.trim()
+
+  const user = `
+USER REQUEST: ${input.request}
+STATIC APP: ${isStatic ? "YES — frontend only, no backend" : "NO"}
+LANGUAGE: ${userLanguage}
+
+AVAILABLE AGENTS (id - role - department):
+${agentCatalog.map((a) => `- ${a.id}: ${a.role} (${a.department || "general"})`).join("\n")}
+
+Return valid JSON only:
+{
+  "summary": "One-sentence plan",
+  "userLanguage": "${userLanguage}",
+  "skipBackend": ${isStatic},
+  "steps": [
+    { "agent": "agent-id", "reason": "why", "dependsOn": [], "parallel": true/false, "priority": 1 }
+  ]
+}
+
+Rules:
+- Only include agents justified by the request.
+- For static apps DO NOT include backend agents.
+- Lower priority numbers run first.
+- Independent steps can use "parallel": true.
+`.trim()
+
+  return withRetry(
+    async () => {
+      const text = await promptForText({
+        client: input.ctx.client,
+        directory: input.ctx.directory,
+        system,
+        user,
+        model: input.config.defaultModel,
+      })
+
+      const parsed = extractJsonFromText(text) as Record<string, unknown> | undefined
+      if (!parsed || !Array.isArray(parsed.steps)) {
+        traceError("planner:parse", { text })
+        throw new Error("Planner did not return valid plan JSON")
+      }
+
+      const rawPlan: ExecutionPlan = {
+        summary: typeof parsed.summary === "string" ? parsed.summary : "",
+        userLanguage: (parsed.userLanguage as LanguageCode) || userLanguage,
+        skipBackend: typeof parsed.skipBackend === "boolean" ? parsed.skipBackend : isStatic,
+        steps: parsed.steps as ExecutionPlan["steps"],
+        confidence: typeof parsed.confidence === "number" ? parsed.confidence : 0.8,
+      }
+
+      const normalized = normalizePlan(rawPlan, input.request, userLanguage, isStatic, input.explicitAgents)
+      trace("planner:done", { summary: normalized.summary, steps: normalized.steps.map((s) => s.agent) })
+      return normalized
+    },
+    {
+      maxRetries: input.config.maxRetries,
+      delayMs: input.config.retryDelayMs,
+      backoff: 2,
+    },
+  )
+}
+
+export function isStaticRequest(request: string, triggers: string[]): boolean {
+  const normalize = (text: string) =>
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9\u0600-\u06FF]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+  const normalizedRequest = normalize(request)
+  return triggers.some((trigger) => normalizedRequest.includes(normalize(trigger)))
+}
+
+function normalizePlan(
+  plan: ExecutionPlan,
+  _request: string,
+  detectedLanguage: LanguageCode,
+  isStatic: boolean,
+  explicitAgents?: AgentID[],
+): ExecutionPlan {
+  const validAgents = new Set(Object.keys(AGENTS))
+
+  let steps =
+    explicitAgents && explicitAgents.length > 0
+      ? explicitAgents.map((agent, index) => ({
+          agent,
+          reason: `Explicitly requested by CEO`,
+          dependsOn: [] as AgentID[],
+          parallel: true,
+          priority: index,
+        }))
+      : (plan.steps ?? []).filter((step) => validAgents.has(step.agent))
+
+  if (isStatic) {
+    steps = steps.filter(
+      (step) =>
+        !AGENTS[step.agent]?.requiresBackend &&
+        !["backend-lead", "api", "database", "authentication", "performance"].includes(step.agent),
+    )
+    if (!steps.some((s) => s.agent === "static-app")) {
+      steps.push({
+        agent: "static-app",
+        reason: "User requested a static/frontend-only app",
+        dependsOn: [],
+        parallel: true,
+        priority: 1,
+      })
+    }
+  }
+
+  if (!steps.some((s) => s.agent === "technical-reviewer")) {
+    steps.push({
+      agent: "technical-reviewer",
+      reason: "Final technical review",
+      dependsOn: steps.map((s) => s.agent),
+      parallel: false,
+      priority: 999,
+    })
+  }
+
+  steps = steps.map((step) => ({
+    ...step,
+    dependsOn: step.dependsOn.filter((dep) => validAgents.has(dep)),
+  }))
+
+  return {
+    summary: plan.summary || "Execution plan generated by Project Planner",
+    userLanguage: plan.userLanguage || detectedLanguage,
+    skipBackend: plan.skipBackend ?? isStatic,
+    steps,
+    confidence: plan.confidence ?? 0.8,
+  }
+}
